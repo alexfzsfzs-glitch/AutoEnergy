@@ -1,0 +1,194 @@
+name: Build AutoEnergy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Create project
+        run: |
+          mkdir -p AutoEnergy/app/src/main/java/com/autoenergy
+          mkdir -p AutoEnergy/app/src/main/res/values
+
+          cat > AutoEnergy/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "AutoEnergy"
+          include(":app")
+          EOF
+
+          cat > AutoEnergy/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > AutoEnergy/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.autoenergy'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.autoenergy'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '0.1'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.15.0'
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+          }
+          EOF
+
+          cat > AutoEnergy/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+
+              <application
+                  android:theme="@style/AppTheme"
+                  android:label="AutoEnergy">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                  </activity>
+              </application>
+
+          </manifest>
+          EOF
+
+          cat > AutoEnergy/app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#00C853</item>
+                  <item name="android:navigationBarColor">#000000</item>
+                  <item name="android:statusBarColor">#101010</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > AutoEnergy/app/src/main/java/com/autoenergy/MainActivity.kt <<'EOF'
+          package com.autoenergy
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.graphics.Color
+          import android.view.Gravity
+          import android.widget.*
+
+          class MainActivity : Activity() {
+
+              private var mass = 1500.0
+              private var previousSpeed = 0.0
+              private var previousTime = 0L
+              private var energyAccel = 0.0
+              private var energyBrake = 0.0
+
+              private lateinit var speedText: TextView
+              private lateinit var energyText: TextView
+              private lateinit var powerText: TextView
+              private lateinit var accelEnergyText: TextView
+              private lateinit var brakeEnergyText: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(32, 32, 32, 32)
+                  root.setBackgroundColor(Color.rgb(18,18,18))
+
+                  fun title(text: String, size: Float = 18f): TextView {
+                      return TextView(this).apply {
+                          this.text = text
+                          textSize = size
+                          setTextColor(Color.WHITE)
+                          gravity = Gravity.CENTER
+                          setPadding(8,16,8,16)
+                      }
+                  }
+
+                  root.addView(title("AUTOENERGY v0.1", 26f))
+
+                  val massInput = EditText(this)
+                  massInput.hint = "Маса автомобіля, кг"
+                  massInput.setText("1500")
+                  massInput.setTextColor(Color.WHITE)
+                  massInput.setHintTextColor(Color.GRAY)
+                  massInput.inputType = 2
+                  root.addView(massInput)
+
+                  val button = Button(this)
+                  button.text = "Встановити масу"
+                  root.addView(button)
+
+                  speedText = title("Швидкість\n0 км/год", 30f)
+                  energyText = title("Кінетична енергія\n0,000 кВт·год")
+                  powerText = title("Потужність зміни енергії\n0,0 кВт")
+                  accelEnergyText = title("Енергія розгонів\n0,000 кВт·год")
+                  brakeEnergyText = title("Енергія гальмувань\n0,000 кВт·год")
+
+                  root.addView(speedText)
+                  root.addView(energyText)
+                  root.addView(powerText)
+                  root.addView(accelEnergyText)
+                  root.addView(brakeEnergyText)
+
+                  button.setOnClickListener {
+                      mass = massInput.text.toString().toDoubleOrNull() ?: 1500.0
+                  }
+
+                  setContentView(root)
+              }
+          }
+          EOF
+
+      - name: Build APK
+        working-directory: AutoEnergy
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoEnergy-v0.1
+          path: AutoEnergy/app/build/outputs/apk/debug/app-debug.apk
+```
