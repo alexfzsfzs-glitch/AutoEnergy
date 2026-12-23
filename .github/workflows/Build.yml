@@ -1462,7 +1462,7 @@ jobs:
         run: |
 
           gradle assembleRelease \
-            -PKEYSTORE_FILE=autoenergy.keystore \
+            -PKEYSTORE_FILE=../autoenergy.keystore \
             -PKEYSTORE_PASSWORD=AutoEnergyStore123 \
             -PKEY_ALIAS=autoenergy \
             -PKEY_PASSWORD=AutoEnergyKey123
