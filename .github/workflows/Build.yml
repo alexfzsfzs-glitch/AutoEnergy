@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -22,6 +23,7 @@ jobs:
       - name: Create Android project
         shell: bash
         run: |
+
           mkdir -p AutoEnergy/app/src/main/java/com/autoenergy
 
           cat > AutoEnergy/settings.gradle <<'EOF'
@@ -64,8 +66,26 @@ jobs:
                   applicationId 'com.autoenergy'
                   minSdk 23
                   targetSdk 35
-                  versionCode 2
-                  versionName '0.2'
+                  versionCode 3
+                  versionName '0.3'
+              }
+
+              signingConfigs {
+                  release {
+                      if (project.hasProperty("KEYSTORE_FILE")) {
+                          storeFile file(KEYSTORE_FILE)
+                          storePassword project.property("KEYSTORE_PASSWORD")
+                          keyAlias project.property("KEY_ALIAS")
+                          keyPassword project.property("KEY_PASSWORD")
+                      }
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.release
+                  }
               }
 
               compileOptions {
@@ -82,6 +102,10 @@ jobs:
                   android:name="android.hardware.bluetooth"
                   android:required="false" />
 
+              <uses-feature
+                  android:name="android.hardware.location.gps"
+                  android:required="false" />
+
               <uses-permission
                   android:name="android.permission.BLUETOOTH"
                   android:maxSdkVersion="30" />
@@ -92,6 +116,12 @@ jobs:
 
               <uses-permission
                   android:name="android.permission.BLUETOOTH_CONNECT" />
+
+              <uses-permission
+                  android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+              <uses-permission
+                  android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
               <application
                   android:allowBackup="false"
@@ -122,60 +152,141 @@ jobs:
           import android.app.AlertDialog;
           import android.bluetooth.*;
           import android.content.pm.PackageManager;
-          import android.os.Build;
-          import android.os.Bundle;
+          import android.location.*;
+          import android.os.*;
           import android.graphics.Color;
           import android.view.Gravity;
+          import android.view.WindowManager;
           import android.widget.*;
+          import android.text.*;
 
           import java.io.*;
           import java.nio.charset.StandardCharsets;
           import java.util.*;
 
-          public class MainActivity extends Activity {
+          public class MainActivity extends Activity
+              implements LocationListener {
 
               private static final int BT_PERMISSION = 100;
+              private static final int GPS_PERMISSION = 101;
 
               private static final UUID SPP_UUID =
-                  UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+                  UUID.fromString(
+                      "00001101-0000-1000-8000-00805F9B34FB");
 
               private TextView status;
+              private TextView gpsStatus;
+              private TextView gpsAltitude;
+              private TextView gpsAccuracy;
+
               private TextView speedText;
+              private TextView kineticText;
+              private TextView potentialText;
+              private TextView gainText;
+              private TextView lossText;
               private TextView energyText;
               private TextView powerText;
-              private TextView accelText;
-              private TextView brakeText;
 
               private EditText massInput;
               private Button tripButton;
 
               private BluetoothSocket socket;
+              private volatile int connectionId = 0;
+              private LocationManager locationManager;
+              private boolean locationUpdatesStarted = false;
 
-              private volatile boolean stopReader = false;
-              private volatile boolean tripActive = false;
+              private Handler handler =
+                  new Handler(Looper.getMainLooper());
 
-              private double energyAccel = 0;
-              private double energyBrake = 0;
+              private long lastGpsCallbackMs = 0;
+
+              private boolean gpsValid = false;
+              private boolean gpsNeedsReacquire = true;
+              private boolean hasAnchor = false;
+
+              private double lastLat;
+              private double lastLon;
+              private long lastLocationTime;
+
+              private double candidateLat;
+              private double candidateLon;
+              private long candidateTime;
+              private int candidateCount = 0;
+
+              private double gpsAccuracyValue = 0;
+
+              private boolean altitudeInitialized = false;
+
+              private double filteredAltitude = 0;
+              private double lastAccountedAltitude = 0;
+
+              private ArrayList<Double> altitudeSamples =
+                  new ArrayList<>();
+
+              private double heightGain = 0;
+              private double heightLoss = 0;
+              private double netHeight = 0;
+
+              private double energySpent = 0;
+
               private double previousEnergy = 0;
-
               private long previousTime = 0;
+
+              private long tripStartTime = 0;
+
+              private double latestSpeed = 0;
+
+              private boolean tripActive = false;
+              private boolean energyBaselineReset = true;
+
+              private static final double G = 9.81;
+
+              private static final double HEIGHT_DEADBAND = 1.5;
+
+              private Runnable gpsWatchdog = new Runnable() {
+                  @Override
+                  public void run() {
+
+                      if (locationUpdatesStarted) {
+
+                          long now = System.currentTimeMillis();
+
+                          if (lastGpsCallbackMs > 0 &&
+                              now - lastGpsCallbackMs > 10000) {
+
+                              markGpsInvalid("немає GPS-даних");
+                          }
+                      }
+
+                      handler.postDelayed(this, 2000);
+                  }
+              };
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
+
                   super.onCreate(savedInstanceState);
 
+                  getWindow().addFlags(
+                      WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
                   LinearLayout root = new LinearLayout(this);
+
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(24, 24, 24, 24);
-                  root.setBackgroundColor(Color.rgb(18, 18, 18));
+                  root.setPadding(20, 15, 20, 20);
+                  root.setBackgroundColor(Color.rgb(18,18,18));
 
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(root);
 
-                  TextView title = makeText("AUTOENERGY v0.2", 26);
+                  TextView title = makeText(
+                      "AUTOENERGY v0.3", 26);
+
                   root.addView(title);
 
-                  status = makeText("Bluetooth: не підключено", 18);
+                  status = makeText(
+                      "Bluetooth: не підключено", 17);
+
                   status.setTextColor(Color.YELLOW);
                   root.addView(status);
 
@@ -193,27 +304,78 @@ jobs:
                   massInput.setTextColor(Color.WHITE);
                   massInput.setHintTextColor(Color.GRAY);
                   massInput.setInputType(2);
+
                   root.addView(massInput);
 
-                  speedText = makeText("Швидкість: 0 км/год", 28);
+                  massInput.addTextChangedListener(
+                      new TextWatcher() {
 
-                  energyText = makeText(
+                          public void beforeTextChanged(
+                              CharSequence s, int start,
+                              int count, int after) {}
+
+                          public void onTextChanged(
+                              CharSequence s, int start,
+                              int before, int count) {}
+
+                          public void afterTextChanged(
+                              Editable e) {
+
+                              energyBaselineReset = true;
+                          }
+                      });
+
+                  speedText = makeText(
+                      "Швидкість: 0 км/год", 28);
+
+                  kineticText = makeText(
                       "Кінетична енергія: 0,000 кВт·год", 18);
 
+                  gpsStatus = makeText(
+                      "● GPS: очікування сигналу", 18);
+
+                  gpsStatus.setTextColor(Color.YELLOW);
+
+                  gpsAltitude = makeText(
+                      "Висота GPS: --", 17);
+
+                  gpsAccuracy = makeText(
+                      "Точність GPS: --", 15);
+
+                  gainText = makeText(
+                      "Набір висоти: 0 м", 17);
+
+                  lossText = makeText(
+                      "Втрата висоти: 0 м", 17);
+
+                  potentialText = makeText(
+                      "Зміна потенціальної енергії: 0 кВт·год",
+                      17);
+
+                  energyText = makeText(
+                      "Витрачена енергія на рух: 0,000 кВт·год",
+                      20);
+
                   powerText = makeText(
-                      "Потужність зміни енергії: 0,0 кВт", 20);
-
-                  accelText = makeText(
-                                "Енергія розгонів: 0,000 кВт·год", 18);
-
-                  brakeText = makeText(
-                      "Енергія уповільнень: 0,000 кВт·год", 18);
+                      "Середня потужність: 0,0 кВт", 18);
 
                   root.addView(speedText);
+                  root.addView(kineticText);
+
+                  root.addView(gpsStatus);
+                  root.addView(gpsAltitude);
+                  root.addView(gpsAccuracy);
+
+                  root.addView(gainText);
+                  root.addView(lossText);
+                  root.addView(potentialText);
+
                   root.addView(energyText);
                   root.addView(powerText);
-                  root.addView(accelText);
-                  root.addView(brakeText);
+
+                  Button gpsButton = new Button(this);
+                  gpsButton.setText("Увімкнути / перевірити GPS");
+                  root.addView(gpsButton);
 
                   tripButton = new Button(this);
                   tripButton.setText("Почати поїздку");
@@ -223,40 +385,40 @@ jobs:
                   reset.setText("Скинути статистику");
                   root.addView(reset);
 
-                  connect.setOnClickListener(v ->
-                      checkBluetoothPermission());
+                  connect.setOnClickListener(
+                      v -> checkBluetoothPermission());
 
-                  disconnect.setOnClickListener(v ->
-                      disconnectDevice());
+                  disconnect.setOnClickListener(
+                      v -> disconnectDevice());
+
+                  gpsButton.setOnClickListener(
+                      v -> checkLocationPermission());
 
                   tripButton.setOnClickListener(v -> {
 
-                      tripActive = !tripActive;
-                      previousTime = 0;
+                      if (!tripActive) {
 
-                      if (tripActive) {
-                          tripButton.setText("Завершити поїздку");
+                          startTrip();
+
                       } else {
+
+                          tripActive = false;
                           tripButton.setText("Почати поїздку");
                       }
                   });
 
-                  reset.setOnClickListener(v -> {
-
-                      energyAccel = 0;
-                      energyBrake = 0;
-                      previousTime = 0;
-
-                      powerText.setText(
-                          "Потужність зміни енергії: 0,0 кВт");
-
-                      updateStatistics();
-                  });
+                  reset.setOnClickListener(
+                      v -> resetStatistics());
 
                   setContentView(scroll);
+
+                  checkLocationPermission();
+
+                  handler.postDelayed(gpsWatchdog, 2000);
               }
 
-              private TextView makeText(String text, int size) {
+              private TextView makeText(
+                  String text, int size) {
 
                   TextView t = new TextView(this);
 
@@ -264,15 +426,23 @@ jobs:
                   t.setTextSize(size);
                   t.setTextColor(Color.WHITE);
                   t.setGravity(Gravity.CENTER);
-                  t.setPadding(5, 16, 5, 16);
+                  t.setPadding(4, 11, 4, 11);
 
                   return t;
               }
 
-              private void setStatus(String text, int color) {
+              private void setStatus(
+                  String text, int color) {
 
                   status.setText(text);
                   status.setTextColor(color);
+              }
+
+              private void setGpsStatus(
+                  String text, int color) {
+
+                  gpsStatus.setText(text);
+                  gpsStatus.setTextColor(color);
               }
 
               private void checkBluetoothPermission() {
@@ -286,34 +456,12 @@ jobs:
                           new String[]{
                               Manifest.permission.BLUETOOTH_CONNECT
                           },
-                          BT_PERMISSION
-                      );
+                          BT_PERMISSION);
 
                       return;
                   }
 
                   showPairedDevices();
-              }
-
-              @Override
-              public void onRequestPermissionsResult(
-                  int requestCode,
-                  String[] permissions,
-                  int[] results) {
-
-                  super.onRequestPermissionsResult(
-                      requestCode, permissions, results);
-
-                  if (requestCode == BT_PERMISSION &&
-                      results.length > 0 &&
-                      results[0] == PackageManager.PERMISSION_GRANTED) {
-
-                      showPairedDevices();
-
-                  } else if (requestCode == BT_PERMISSION) {
-
-                      setStatus("Немає дозволу Bluetooth", Color.RED);
-                  }
               }
 
               private void showPairedDevices() {
@@ -323,26 +471,17 @@ jobs:
                       BluetoothAdapter adapter =
                           BluetoothAdapter.getDefaultAdapter();
 
-                      if (adapter == null) {
-                          setStatus("Bluetooth не підтримується",
-                              Color.RED);
-                          return;
-                      }
+                      if (adapter == null || !adapter.isEnabled()) {
 
-                      if (!adapter.isEnabled()) {
-                          setStatus("Увімкніть Bluetooth телефону",
+                          setStatus(
+                              "Увімкніть Bluetooth",
                               Color.YELLOW);
+
                           return;
                       }
 
                       Set<BluetoothDevice> devices =
                           adapter.getBondedDevices();
-
-                      if (devices.isEmpty()) {
-                          setStatus("Немає спарених пристроїв",
-                              Color.YELLOW);
-                          return;
-                      }
 
                       ArrayList<BluetoothDevice> list =
                           new ArrayList<>();
@@ -360,7 +499,17 @@ jobs:
                               name = "Bluetooth device";
                           }
 
-                          names.add(name + "\n" + d.getAddress());
+                          names.add(
+                              name + "\n" + d.getAddress());
+                      }
+
+                      if (list.isEmpty()) {
+
+                          setStatus(
+                              "Немає спарених пристроїв",
+                              Color.RED);
+
+                          return;
                       }
 
                       new AlertDialog.Builder(this)
@@ -368,25 +517,26 @@ jobs:
                           .setItems(
                               names.toArray(new String[0]),
                               (dialog, which) ->
-                                  connectDevice(list.get(which))
-                          )
+                                  connectDevice(list.get(which)))
                           .show();
 
                   } catch (Exception e) {
 
-                      setStatus("Bluetooth: " + e.getMessage(),
+                      setStatus(
+                          "Bluetooth: " + e.getMessage(),
                           Color.RED);
                   }
               }
 
-              private void connectDevice(BluetoothDevice device) {
+              private void connectDevice(
+                  BluetoothDevice device) {
 
                   disconnectDevice();
 
-                  stopReader = false;
+                  final int id = connectionId;
 
                   setStatus(
-                      "Підключення до " + device.getName(),
+                      "Підключення до OBDII...",
                       Color.YELLOW);
 
                   new Thread(() -> {
@@ -402,35 +552,55 @@ jobs:
 
                           s.connect();
 
+                          if (id != connectionId) {
+                              s.close();
+                              return;
+                          }
+
                           InputStream input = s.getInputStream();
                           OutputStream output = s.getOutputStream();
 
-                          sendCommand(input, output, "ATZ", 4500);
+                          sendCommand(
+                              input, output, "ATZ", 4500, id);
 
                           Thread.sleep(1200);
 
-                          sendCommand(input, output, "ATE0", 2000);
-                          sendCommand(input, output, "ATL0", 2000);
-                          sendCommand(input, output, "ATS0", 2000);
-                          sendCommand(input, output, "ATH0", 2000);
-                          sendCommand(input, output, "ATSP0", 2000);
+                          sendCommand(
+                              input, output, "ATE0", 2000, id);
 
-                          runOnUiThread(() ->
-                              setStatus("ELM327: ПІДКЛЮЧЕНО",
-                                  Color.GREEN));
-                          while (!stopReader) {
+                          sendCommand(
+                              input, output, "ATL0", 2000, id);
+
+                          sendCommand(
+                              input, output, "ATS0", 2000, id);
+
+                          sendCommand(
+                              input, output, "ATH0", 2000, id);
+
+                          sendCommand(
+                              input, output, "ATSP0", 2000, id);
+
+                          if (id == connectionId) {
+
+                              runOnUiThread(() ->
+                                  setStatus(
+                                      "ELM327: ПІДКЛЮЧЕНО",
+                                      Color.GREEN));
+                          }
+
+                          while (id == connectionId) {
 
                               String response = sendCommand(
-                                  input, output, "010D", 2000);
+                                  input, output,
+                                  "010D", 2000, id);
 
                               int speed = parseSpeed(response);
 
-                              if (speed >= 0) {
+                              if (speed >= 0 &&
+                                  id == connectionId) {
 
-                                  final int value = speed;
-
-                                  runOnUiThread(() ->
-                                      updateSpeed(value));
+                                  runOnUiThread(
+                                      () -> updateSpeed(speed));
                               }
 
                               Thread.sleep(300);
@@ -438,7 +608,7 @@ jobs:
 
                       } catch (Exception e) {
 
-                          if (!stopReader) {
+                          if (id == connectionId) {
 
                               runOnUiThread(() ->
                                   setStatus(
@@ -460,28 +630,12 @@ jobs:
                   }).start();
               }
 
-              private void disconnectDevice() {
-
-                  stopReader = true;
-
-                  try {
-                      if (socket != null) {
-                          socket.close();
-                          socket = null;
-                      }
-                  } catch (Exception ignored) {}
-
-                  if (status != null) {
-                      setStatus("Bluetooth: не підключено",
-                          Color.YELLOW);
-                  }
-              }
-
               private String sendCommand(
                   InputStream input,
                   OutputStream output,
                   String command,
-                  long timeout) throws Exception {
+                  long timeout,
+                  int id) throws Exception {
 
                   output.write(
                       (command + "\r").getBytes(
@@ -489,21 +643,23 @@ jobs:
 
                   output.flush();
 
-                  StringBuilder response = new StringBuilder();
+                  StringBuilder response =
+                      new StringBuilder();
 
                   long deadline =
                       System.currentTimeMillis() + timeout;
 
                   while (System.currentTimeMillis() < deadline &&
-                         !stopReader) {
+                         id == connectionId) {
 
-                      while (input.available() > 0) {
+                      while (input.available() > 0 &&
+                             id == connectionId) {
 
                           int value = input.read();
 
                           if (value < 0) break;
 
-                          char c = (char) value;
+                          char c = (char)value;
 
                           if (c == '>') {
                               return response.toString();
@@ -530,7 +686,6 @@ jobs:
 
                   if (index < 0 ||
                       clean.length() < index + 6) {
-
                       return -1;
                   }
 
@@ -541,10 +696,483 @@ jobs:
                           16);
 
                   } catch (Exception e) {
-
                       return -1;
                   }
               }
+
+              private void disconnectDevice() {
+
+                  connectionId++;
+
+                  BluetoothSocket old = socket;
+                  socket = null;
+
+                  try {
+                      if (old != null) old.close();
+                  } catch (Exception ignored) {}
+
+                  if (status != null) {
+
+                      setStatus(
+                          "Bluetooth: не підключено",
+                          Color.YELLOW);
+                  }
+              }
+
+              private boolean hasFineLocation() {
+
+                  return Build.VERSION.SDK_INT < 23 ||
+                      checkSelfPermission(
+                          Manifest.permission.ACCESS_FINE_LOCATION)
+                          == PackageManager.PERMISSION_GRANTED;
+              }
+
+              private void checkLocationPermission() {
+
+                  if (hasFineLocation()) {
+
+                      startLocationUpdates();
+
+                  } else {
+
+                      if (Build.VERSION.SDK_INT >= 23) {
+
+                          requestPermissions(
+                              new String[]{
+                                  Manifest.permission.ACCESS_FINE_LOCATION,
+                                  Manifest.permission.ACCESS_COARSE_LOCATION
+                              },
+                              GPS_PERMISSION);
+                      }
+                  }
+              }
+
+              private void startLocationUpdates() {
+
+                  if (!hasFineLocation()) {
+
+                      setGpsStatus(
+                          "● GPS: потрібна точна геолокація",
+                          Color.RED);
+
+                      return;
+                  }
+
+                  try {
+
+                      locationManager =
+                          (LocationManager)getSystemService(
+                              LOCATION_SERVICE);
+
+                      if (locationManager == null ||
+                          !locationManager.isProviderEnabled(
+                              LocationManager.GPS_PROVIDER)) {
+
+                          markGpsInvalid("GPS вимкнено");
+
+                          return;
+                      }
+
+                      if (!locationUpdatesStarted) {
+
+                          locationManager.requestLocationUpdates(
+                              LocationManager.GPS_PROVIDER,
+                              1000,
+                              0,
+                              this,
+                              Looper.getMainLooper());
+
+                          locationUpdatesStarted = true;
+
+                          lastGpsCallbackMs =
+                              System.currentTimeMillis();
+
+                          setGpsStatus(
+                              "● GPS: очікування сигналу",
+                              Color.YELLOW);
+                      }
+
+                  } catch (SecurityException e) {
+
+                      setGpsStatus(
+                          "● GPS: немає дозволу",
+                          Color.RED);
+
+                  } catch (Exception e) {
+
+                      setGpsStatus(
+                          "● GPS: помилка",
+                          Color.RED);
+                  }
+              }
+
+              @Override
+              public void onLocationChanged(Location location) {
+
+                  lastGpsCallbackMs =
+                      System.currentTimeMillis();
+
+                  if (!location.hasAccuracy() ||
+                      location.getAccuracy() > 60) {
+
+                      markGpsInvalid("низька точність координат");
+                      return;
+                  }
+
+                  if (!location.hasAltitude()) {
+
+                      markGpsInvalid("немає даних про висоту");
+                      return;
+                  }
+
+                  if (Build.VERSION.SDK_INT >= 26 &&
+                      location.hasVerticalAccuracy() &&
+                      location.getVerticalAccuracyMeters() > 60) {
+
+                      markGpsInvalid("низька точність висоти");
+                      return;
+                  }
+
+                  if (gpsNeedsReacquire ||
+                      !gpsValid ||
+                      !hasAnchor) {
+
+                      handleReacquisition(location);
+                      return;
+                  }
+
+                  double dt =
+                      (location.getTime() -
+                       lastLocationTime) / 1000.0;
+
+                  if (dt <= 0 || dt > 120) {
+
+                      markGpsInvalid("перерва GPS");
+                      handleReacquisition(location);
+                      return;
+                  }
+
+                  double distance = distanceMeters(
+                      lastLat, lastLon,
+                      location.getLatitude(),
+                      location.getLongitude());
+
+                  double maxDistance =
+                      Math.max(150, dt * 70 + 50);
+
+                  if (distance > maxDistance) {
+
+                      markGpsInvalid(
+                          "неприродний стрибок координат");
+
+                      handleReacquisition(location);
+                      return;
+                  }
+
+                  lastLat = location.getLatitude();
+                  lastLon = location.getLongitude();
+                  lastLocationTime = location.getTime();
+
+                  gpsAccuracyValue = location.getAccuracy();
+
+                  processAltitude(location, distance, dt);
+
+                  if (gpsValid) {
+
+                      setGpsStatus(
+                          "● GPS: сигнал коректний",
+                          Color.GREEN);
+                  }
+
+                  updateGpsDisplay();
+              }
+
+              private void handleReacquisition(
+                  Location location) {
+
+                  double lat = location.getLatitude();
+                  double lon = location.getLongitude();
+
+                  if (candidateCount == 0) {
+
+                      candidateLat = lat;
+                      candidateLon = lon;
+                      candidateTime = location.getTime();
+                      candidateCount = 1;
+
+                      setGpsStatus(
+                          "● GPS: перевірка сигналу",
+                          Color.RED);
+
+                      return;
+                  }
+
+                  double dt =
+                      (location.getTime() -
+                       candidateTime) / 1000.0;
+
+                  double distance = distanceMeters(
+                      candidateLat, candidateLon,
+                      lat, lon);
+
+                  double maxDistance =
+                      Math.max(150, dt * 70 + 50);
+
+                  if (dt <= 0 || dt > 30 ||
+                      distance > maxDistance) {
+
+                      candidateLat = lat;
+                      candidateLon = lon;
+                      candidateTime = location.getTime();
+                      candidateCount = 1;
+
+                      return;
+                  }
+
+                  candidateCount++;
+
+                  candidateLat = lat;
+                  candidateLon = lon;
+                  candidateTime = location.getTime();
+
+                  if (candidateCount >= 3) {
+
+                      acceptReacquiredLocation(location);
+                  }
+              }
+
+              private void acceptReacquiredLocation(
+                  Location location) {
+
+                  lastLat = location.getLatitude();
+                  lastLon = location.getLongitude();
+
+                  lastLocationTime = location.getTime();
+
+                  resetAltitudeFilter(
+                      location.getAltitude());
+
+                  hasAnchor = true;
+                  gpsValid = true;
+                  gpsNeedsReacquire = false;
+                  candidateCount = 0;
+
+                  gpsAccuracyValue = location.getAccuracy();
+
+                  energyBaselineReset = true;
+
+                  setGpsStatus(
+                      "● GPS: сигнал коректний",
+                      Color.GREEN);
+
+                  updateGpsDisplay();
+              }
+
+              private void markGpsInvalid(String reason) {
+
+                  boolean wasValid = gpsValid;
+
+                  gpsValid = false;
+                  gpsNeedsReacquire = true;
+                  candidateCount = 0;
+
+                  if (wasValid) {
+                      energyBaselineReset = true;
+                  }
+
+                  setGpsStatus(
+                      "● GPS: НЕКОРЕКТНИЙ — " + reason,
+                      Color.RED);
+
+                  updateGpsDisplay();
+              }
+
+              private void processAltitude(
+                  Location location,
+                  double distance,
+                  double dt) {
+
+                  double raw = location.getAltitude();
+
+                  if (!altitudeInitialized) {
+
+                      resetAltitudeFilter(raw);
+                      return;
+                  }
+
+                  double rawLimit =
+                      Math.max(25, distance * 0.5 + 15);
+
+                  if (Math.abs(
+                      raw - filteredAltitude) > rawLimit) {
+
+                      markGpsInvalid("стрибок висоти");
+                      return;
+                  }
+
+                  altitudeSamples.add(raw);
+
+                  if (altitudeSamples.size() > 5) {
+                      altitudeSamples.remove(0);
+                  }
+
+                  double median = getMedian(altitudeSamples);
+
+                  double alpha = dt / (10.0 + dt);
+
+                  alpha = Math.max(0.05,
+                      Math.min(0.35, alpha));
+
+                  double newAltitude =
+                      filteredAltitude +
+                      alpha * (median - filteredAltitude);
+
+                  double maxHeightChange =
+                      Math.max(3.0, distance * 0.15 + 2.0);
+
+                  if (Math.abs(
+                      newAltitude - filteredAltitude) >
+                      maxHeightChange) {
+
+                      markGpsInvalid(
+                          "неправдоподібна зміна висоти");
+
+                      return;
+                  }
+
+                  filteredAltitude = newAltitude;
+
+                  double delta =
+                      filteredAltitude - lastAccountedAltitude;
+
+                  if (Math.abs(delta) >= HEIGHT_DEADBAND) {
+
+                      if (latestSpeed <= 2 &&
+                          distance < 20) {
+
+                          lastAccountedAltitude =
+                              filteredAltitude;
+
+                      } else {
+
+                          if (delta > 0) {
+                              heightGain += delta;
+                          } else {
+                              heightLoss += -delta;
+                          }
+
+                          netHeight += delta;
+
+                          lastAccountedAltitude =
+                              filteredAltitude;
+                      }
+                  }
+              }
+
+              private void resetAltitudeFilter(double altitude) {
+
+                  altitudeSamples.clear();
+                  altitudeSamples.add(altitude);
+
+                  filteredAltitude = altitude;
+                  altitudeInitialized = true;
+
+                  lastAccountedAltitude = altitude;
+              }
+
+              private double getMedian(
+                  ArrayList<Double> values) {
+
+                  ArrayList<Double> sorted =
+                      new ArrayList<>(values);
+
+                  Collections.sort(sorted);
+
+                  int n = sorted.size();
+
+                  if (n == 0) return 0;
+
+                  if (n % 2 == 1) {
+                      return sorted.get(n / 2);
+                  }
+
+                  return (
+                      sorted.get(n / 2 - 1) +
+                      sorted.get(n / 2)
+                  ) / 2.0;
+              }
+
+              private double distanceMeters(
+                  double lat1, double lon1,
+                  double lat2, double lon2) {
+                  double r = 6371000;
+
+                  double dLat =
+                      Math.toRadians(lat2 - lat1);
+
+                  double dLon =
+                      Math.toRadians(lon2 - lon1);
+
+                  double a =
+                      Math.sin(dLat / 2) *
+                      Math.sin(dLat / 2) +
+                      Math.cos(Math.toRadians(lat1)) *
+                      Math.cos(Math.toRadians(lat2)) *
+                      Math.sin(dLon / 2) *
+                      Math.sin(dLon / 2);
+
+                  return r * 2 *
+                      Math.atan2(
+                          Math.sqrt(a),
+                          Math.sqrt(1 - a));
+              }
+
+              private void updateGpsDisplay() {
+
+                  if (gpsValid) {
+
+                      gpsAltitude.setText(String.format(
+                          Locale.getDefault(),
+                          "Висота GPS: %.1f м",
+                          filteredAltitude));
+
+                      gpsAccuracy.setText(String.format(
+                          Locale.getDefault(),
+                          "Точність координат: %.1f м",
+                          gpsAccuracyValue));
+
+                  } else {
+
+                      gpsAltitude.setText(
+                          "Висота GPS: не враховується");
+
+                      gpsAccuracy.setText(
+                          "Точність GPS: некоректна");
+                  }
+
+                  updateEnergyLabels();
+              }
+
+              @Override
+              public void onProviderDisabled(String provider) {
+
+                  if (LocationManager.GPS_PROVIDER.equals(provider)) {
+                      markGpsInvalid("GPS вимкнено");
+                  }
+              }
+
+              @Override
+              public void onProviderEnabled(String provider) {
+
+                  if (LocationManager.GPS_PROVIDER.equals(provider)) {
+                      gpsNeedsReacquire = true;
+                      startLocationUpdates();
+                  }
+              }
+
+              @Override
+              public void onStatusChanged(
+                  String provider, int status, Bundle extras) {}
 
               private double getMass() {
 
@@ -565,82 +1193,303 @@ jobs:
 
               private void updateSpeed(int speed) {
 
+                  latestSpeed = speed;
+
                   double mass = getMass();
 
                   double velocity = speed / 3.6;
 
-                  double energy =
+                  double kinetic =
                       0.5 * mass * velocity * velocity;
+
+                  double potential =
+                      mass * G * netHeight;
+
+                  double totalEnergy =
+                      kinetic + (gpsValid ? potential : 0);
 
                   speedText.setText(
                       "Швидкість: " + speed + " км/год");
 
-                  energyText.setText(String.format(
+                  kineticText.setText(String.format(
                       Locale.getDefault(),
                       "Кінетична енергія: %.4f кВт·год",
-                      energy / 3600000.0));
+                      kinetic / 3600000.0));
 
                   long now = System.currentTimeMillis();
 
-                  if (tripActive && previousTime > 0) {
+                  if (tripActive &&
+                      previousTime > 0 &&
+                      !energyBaselineReset) {
 
                       double dt =
                           (now - previousTime) / 1000.0;
 
-                      if (dt > 0 && dt < 10) {
+                      if (dt > 0 && dt < 5) {
 
-                          double delta = energy - previousEnergy;
-
-                          double power = delta / dt / 1000.0;
-
-                          powerText.setText(String.format(
-                              Locale.getDefault(),
-                              "Потужність зміни енергії: %+.2f кВт",
-                              power));
+                          double delta =
+                              totalEnergy - previousEnergy;
 
                           if (delta > 0) {
-                              energyAccel += delta;
-                          } else {
-                              energyBrake += -delta;
+                              energySpent += delta;
                           }
                       }
                   }
 
-                  previousEnergy = energy;
+                  previousEnergy = totalEnergy;
                   previousTime = now;
 
-                  updateStatistics();
+                  energyBaselineReset = false;
+
+                  updateEnergyLabels();
               }
 
-              private void updateStatistics() {
+              private void updateEnergyLabels() {
 
-                  accelText.setText(String.format(
-                      Locale.getDefault(),
-                      "Енергія розгонів: %.4f кВт·год",
-                      energyAccel / 3600000.0));
+                  double mass = getMass();
 
-                  brakeText.setText(String.format(
+                  double potential =
+                      mass * G * netHeight;
+
+                  gainText.setText(String.format(
                       Locale.getDefault(),
-                      "Енергія уповільнень: %.4f кВт·год",
-                      energyBrake / 3600000.0));
+                      "Набір висоти: %.1f м",
+                      heightGain));
+
+                  lossText.setText(String.format(
+                      Locale.getDefault(),
+                      "Втрата висоти: %.1f м",
+                      heightLoss));
+
+                  potentialText.setText(String.format(
+                      Locale.getDefault(),
+                      "Зміна потенціальної енергії: %.4f кВт·год",
+                      potential / 3600000.0));
+
+                  energyText.setText(String.format(
+                      Locale.getDefault(),
+                      "Витрачена енергія на рух: %.4f кВт·год",
+                      energySpent / 3600000.0));
+
+                  double averagePower = 0;
+
+                  if (tripStartTime > 0) {
+
+                      double elapsed =
+                          (System.currentTimeMillis() -
+                           tripStartTime) / 1000.0;
+
+                      if (elapsed > 0) {
+
+                          averagePower =
+                              energySpent / elapsed / 1000.0;
+                      }
+                  }
+
+                  powerText.setText(String.format(
+                      Locale.getDefault(),
+                      "Середня потужність: %.2f кВт",
+                      averagePower));
+              }
+
+              private void startTrip() {
+
+                  tripActive = true;
+
+                  energySpent = 0;
+                  heightGain = 0;
+                  heightLoss = 0;
+                  netHeight = 0;
+
+                  if (gpsValid) {
+                      lastAccountedAltitude =
+                          filteredAltitude;
+                  }
+
+                  previousTime = 0;
+                  energyBaselineReset = true;
+
+                  tripStartTime =
+                      System.currentTimeMillis();
+
+                  tripButton.setText("Завершити поїздку");
+
+                  updateEnergyLabels();
+              }
+
+              private void resetStatistics() {
+
+                  energySpent = 0;
+                  heightGain = 0;
+                  heightLoss = 0;
+                  netHeight = 0;
+
+                  if (gpsValid) {
+                      lastAccountedAltitude =
+                          filteredAltitude;
+                  }
+
+                  previousTime = 0;
+                  energyBaselineReset = true;
+
+                  if (tripActive) {
+                      tripStartTime =
+                          System.currentTimeMillis();
+                  } else {
+                      tripStartTime = 0;
+                  }
+                  updateEnergyLabels();
+              }
+
+              @Override
+              public void onRequestPermissionsResult(
+                  int requestCode,
+                  String[] permissions,
+                  int[] grantResults) {
+
+                  super.onRequestPermissionsResult(
+                      requestCode, permissions, grantResults);
+
+                  if (requestCode == BT_PERMISSION) {
+
+                      if (grantResults.length > 0 &&
+                          grantResults[0] ==
+                          PackageManager.PERMISSION_GRANTED) {
+
+                          showPairedDevices();
+
+                      } else {
+
+                          setStatus(
+                              "Немає дозволу Bluetooth",
+                              Color.RED);
+                      }
+                  }
+
+                  if (requestCode == GPS_PERMISSION) {
+
+                      if (hasFineLocation()) {
+
+                          startLocationUpdates();
+
+                      } else {
+
+                          setGpsStatus(
+                              "● GPS: потрібна точна геолокація",
+                              Color.RED);
+                      }
+                  }
+              }
+
+              @Override
+              protected void onResume() {
+
+                  super.onResume();
+
+                  if (hasFineLocation()) {
+                      startLocationUpdates();
+                  }
               }
 
               @Override
               protected void onDestroy() {
 
+                  handler.removeCallbacks(gpsWatchdog);
+
                   disconnectDevice();
+
+                  try {
+
+                      if (locationManager != null &&
+                          locationUpdatesStarted) {
+
+                          locationManager.removeUpdates(this);
+                      }
+
+                  } catch (Exception ignored) {}
+
+                  locationUpdatesStarted = false;
 
                   super.onDestroy();
               }
           }
           EOF
 
+      # -------------------------------------------------
+      # CREATE SIGNING KEY IF IT DOES NOT EXIST
+      # -------------------------------------------------
+
+      - name: Prepare signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AUTOENERGY_KEYSTORE }}
+        run: |
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+
+            echo "$KEYSTORE_BASE64" | base64 --decode > AutoEnergy/autoenergy.keystore
+
+          else
+
+            keytool -genkeypair \
+              -v \
+              -keystore AutoEnergy/autoenergy.keystore \
+              -storepass AutoEnergyStore123 \
+              -keypass AutoEnergyKey123 \
+              -alias autoenergy \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=AutoEnergy, OU=AutoEnergy, O=AutoEnergy, L=Ukraine, ST=Ukraine, C=UA"
+
+          fi
+
+      # -------------------------------------------------
+      # BUILD
+      # -------------------------------------------------
+
       - name: Build APK
         working-directory: AutoEnergy
-        run: gradle assembleDebug
+        run: |
+          if [ -f autoenergy.keystore ]; then
+            gradle assembleRelease \
+              -PKEYSTORE_FILE=autoenergy.keystore \
+              -PKEYSTORE_PASSWORD=AutoEnergyStore123 \
+              -PKEY_ALIAS=autoenergy \
+              -PKEY_PASSWORD=AutoEnergyKey123
+          fi
+
+      # -------------------------------------------------
+      # COPY APK
+      # -------------------------------------------------
+
+      - name: Copy APK
+        shell: bash
+        run: |
+
+          mkdir -p output
+
+          cp AutoEnergy/app/build/outputs/apk/release/app-release.apk \
+             output/AutoEnergy-v0.3.apk
+
+      # -------------------------------------------------
+      # UPLOAD APK
+      # -------------------------------------------------
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AutoEnergy-v0.2
-          path: AutoEnergy/app/build/outputs/apk/debug/app-debug.apk
+          name: AutoEnergy-v0.3
+          path: output/AutoEnergy-v0.3.apk
+
+      # -------------------------------------------------
+      # UPLOAD KEYSTORE
+      # ONLY NEEDED ON FIRST BUILD
+      # -------------------------------------------------
+
+      - name: Upload signing key
+        if: ${{ secrets.AUTOENERGY_KEYSTORE == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoEnergy-signing-key-KEEP-SAFE
+          path: AutoEnergy/autoenergy.keystore
