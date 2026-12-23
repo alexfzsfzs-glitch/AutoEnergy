@@ -1,3 +1,20 @@
+Так, бачу помилку. Вона **не в коді самого Android-додатка** — GitHub не дозволяє використовувати `secrets` безпосередньо в `if:`.
+
+Тобто проблема ось у цьому місці:
+
+```yaml
+if: ${{ secrets.AUTOENERGY_KEYSTORE == '' }}
+```
+
+Зараз найпростіше — **замінити весь `build.yml` на виправлений варіант**.
+
+Я також виправлю ще один момент у попередньому коді: зробимо так, щоб при першій збірці ключ створився, а GitHub віддав його нам як Artifact. При наступних збірках, коли ключ буде збережений у Secrets, він **не буде випадково завантажуватися назовні**.
+
+### Зроби так
+
+Відкрий `Build.yml`, видали **весь його вміст** і встав цей варіант:
+
+```yaml
 name: Build AutoEnergy
 
 on:
@@ -25,6 +42,7 @@ jobs:
         run: |
 
           mkdir -p AutoEnergy/app/src/main/java/com/autoenergy
+          mkdir -p AutoEnergy/app/src/main/res
 
           cat > AutoEnergy/settings.gradle <<'EOF'
           pluginManagement {
@@ -150,17 +168,25 @@ jobs:
           import android.Manifest;
           import android.app.Activity;
           import android.app.AlertDialog;
-          import android.bluetooth.*;
+          import android.bluetooth.BluetoothAdapter;
+          import android.bluetooth.BluetoothDevice;
+          import android.bluetooth.BluetoothSocket;
           import android.content.pm.PackageManager;
-          import android.location.*;
-          import android.os.*;
+          import android.location.Location;
+          import android.location.LocationListener;
+          import android.location.LocationManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.graphics.Color;
           import android.view.Gravity;
           import android.view.WindowManager;
           import android.widget.*;
           import android.text.*;
 
-          import java.io.*;
+          import java.io.InputStream;
+          import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
           import java.util.*;
 
@@ -192,6 +218,7 @@ jobs:
 
               private BluetoothSocket socket;
               private volatile int connectionId = 0;
+
               private LocationManager locationManager;
               private boolean locationUpdatesStarted = false;
 
@@ -401,8 +428,8 @@ jobs:
                           startTrip();
 
                       } else {
-
                           tripActive = false;
+
                           tripButton.setText("Почати поїздку");
                       }
                   });
@@ -629,7 +656,6 @@ jobs:
 
                   }).start();
               }
-
               private String sendCommand(
                   InputStream input,
                   OutputStream output,
@@ -861,7 +887,6 @@ jobs:
                       Math.max(150, dt * 70 + 50);
 
                   if (distance > maxDistance) {
-
                       markGpsInvalid(
                           "неприродний стрибок координат");
 
@@ -1069,7 +1094,8 @@ jobs:
                   }
               }
 
-              private void resetAltitudeFilter(double altitude) {
+              private void resetAltitudeFilter(
+                  double altitude) {
 
                   altitudeSamples.clear();
                   altitudeSamples.add(altitude);
@@ -1105,6 +1131,7 @@ jobs:
               private double distanceMeters(
                   double lat1, double lon1,
                   double lat2, double lon2) {
+
                   double r = 6371000;
 
                   double dLat =
@@ -1338,6 +1365,7 @@ jobs:
                   } else {
                       tripStartTime = 0;
                   }
+
                   updateEnergyLabels();
               }
 
@@ -1415,11 +1443,8 @@ jobs:
           }
           EOF
 
-      # -------------------------------------------------
-      # CREATE SIGNING KEY IF IT DOES NOT EXIST
-      # -------------------------------------------------
-
       - name: Prepare signing key
+        id: signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.AUTOENERGY_KEYSTORE }}
@@ -1427,7 +1452,10 @@ jobs:
 
           if [ -n "$KEYSTORE_BASE64" ]; then
 
-            echo "$KEYSTORE_BASE64" | base64 --decode > AutoEnergy/autoenergy.keystore
+            echo "$KEYSTORE_BASE64" | base64 --decode \
+              > AutoEnergy/autoenergy.keystore
+
+            echo "created_key=false" >> "$GITHUB_OUTPUT"
 
           else
 
@@ -1442,39 +1470,28 @@ jobs:
               -validity 10000 \
               -dname "CN=AutoEnergy, OU=AutoEnergy, O=AutoEnergy, L=Ukraine, ST=Ukraine, C=UA"
 
-          fi
+            echo "created_key=true" >> "$GITHUB_OUTPUT"
 
-      # -------------------------------------------------
-      # BUILD
-      # -------------------------------------------------
+          fi
 
       - name: Build APK
         working-directory: AutoEnergy
         run: |
-          if [ -f autoenergy.keystore ]; then
-            gradle assembleRelease \
-              -PKEYSTORE_FILE=autoenergy.keystore \
-              -PKEYSTORE_PASSWORD=AutoEnergyStore123 \
-              -PKEY_ALIAS=autoenergy \
-              -PKEY_PASSWORD=AutoEnergyKey123
-          fi
 
-      # -------------------------------------------------
-      # COPY APK
-      # -------------------------------------------------
+          gradle assembleRelease \
+            -PKEYSTORE_FILE=autoenergy.keystore \
+            -PKEYSTORE_PASSWORD=AutoEnergyStore123 \
+            -PKEY_ALIAS=autoenergy \
+            -PKEY_PASSWORD=AutoEnergyKey123
 
-      - name: Copy APK
+      - name: Prepare APK
         shell: bash
         run: |
 
           mkdir -p output
 
           cp AutoEnergy/app/build/outputs/apk/release/app-release.apk \
-             output/AutoEnergy-v0.3.apk
-
-      # -------------------------------------------------
-      # UPLOAD APK
-      # -------------------------------------------------
+            output/AutoEnergy-v0.3.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -1482,13 +1499,8 @@ jobs:
           name: AutoEnergy-v0.3
           path: output/AutoEnergy-v0.3.apk
 
-      # -------------------------------------------------
-      # UPLOAD KEYSTORE
-      # ONLY NEEDED ON FIRST BUILD
-      # -------------------------------------------------
-
       - name: Upload signing key
-        if: ${{ secrets.AUTOENERGY_KEYSTORE == '' }}
+        if: steps.signing.outputs.created_key == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: AutoEnergy-signing-key-KEEP-SAFE
