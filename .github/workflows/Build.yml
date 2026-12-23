@@ -1425,39 +1425,21 @@ jobs:
               }
           }
           EOF
-
       - name: Prepare signing key
-        id: signing
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.AUTOENERGY_KEYSTORE }}
         run: |
-
-          if [ -n "$KEYSTORE_BASE64" ]; then
-
-            echo "$KEYSTORE_BASE64" | base64 --decode \
-              > AutoEnergy/autoenergy.keystore
-
-            echo "created_key=false" >> "$GITHUB_OUTPUT"
-
-          else
-
-            keytool -genkeypair \
-              -v \
-              -storetype JKS \
-              -keystore AutoEnergy/autoenergy.keystore \
-              -storepass AutoEnergyStore123 \
-              -keypass AutoEnergyKey123 \
-              -alias autoenergy \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=AutoEnergy, OU=AutoEnergy, O=AutoEnergy, L=Ukraine, ST=Ukraine, C=UA"
-
-            echo "created_key=true" >> "$GITHUB_OUTPUT"
-
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ERROR: AUTOENERGY_KEYSTORE secret is not configured"
+            exit 1
           fi
 
+          echo "$KEYSTORE_BASE64" | base64 --decode \
+            > AutoEnergy/autoenergy.keystore
+
+          echo "Signing key restored successfully."
+          
       - name: Build APK
         working-directory: AutoEnergy
         run: |
