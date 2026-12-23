@@ -1444,6 +1444,7 @@ jobs:
 
             keytool -genkeypair \
               -v \
+              -storetype JKS \
               -keystore AutoEnergy/autoenergy.keystore \
               -storepass AutoEnergyStore123 \
               -keypass AutoEnergyKey123 \
