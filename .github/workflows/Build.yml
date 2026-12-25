@@ -8,7 +8,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -23,7 +22,6 @@ jobs:
       - name: Create Android project
         shell: bash
         run: |
-
           mkdir -p AutoEnergy/app/src/main/java/com/autoenergy
 
           cat > AutoEnergy/settings.gradle <<'EOF'
@@ -36,10 +34,7 @@ jobs:
           }
 
           dependencyResolutionManagement {
-              repositoriesMode.set(
-                  RepositoriesMode.FAIL_ON_PROJECT_REPOS
-              )
-
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
                   google()
                   mavenCentral()
@@ -69,33 +64,8 @@ jobs:
                   applicationId 'com.autoenergy'
                   minSdk 23
                   targetSdk 35
-
-                  versionCode 4
-                  versionName '0.4'
-              }
-
-              signingConfigs {
-                  release {
-                      if (project.hasProperty("KEYSTORE_FILE")) {
-                          storeFile file(KEYSTORE_FILE)
-                          storePassword project.property(
-                              "KEYSTORE_PASSWORD"
-                          )
-                          keyAlias project.property(
-                              "KEY_ALIAS"
-                          )
-                          keyPassword project.property(
-                              "KEY_PASSWORD"
-                          )
-                      }
-                  }
-              }
-
-              buildTypes {
-                  release {
-                      minifyEnabled false
-                      signingConfig signingConfigs.release
-                  }
+                  versionCode 2
+                  versionName '0.2'
               }
 
               compileOptions {
@@ -106,8 +76,7 @@ jobs:
           EOF
 
           cat > AutoEnergy/app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest
-              xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-feature
                   android:name="android.hardware.bluetooth"
@@ -134,11 +103,8 @@ jobs:
                       android:exported="true">
 
                       <intent-filter>
-                          <action
-                              android:name="android.intent.action.MAIN" />
-
-                          <category
-                              android:name="android.intent.category.LAUNCHER" />
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
 
                   </activity>
@@ -153,291 +119,275 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
-          import android.bluetooth.BluetoothAdapter;
-          import android.bluetooth.BluetoothDevice;
-          import android.bluetooth.BluetoothSocket;
+          import android.app.AlertDialog;
+          import android.bluetooth.*;
           import android.content.pm.PackageManager;
-          import android.graphics.Color;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.graphics.Color;
           import android.view.Gravity;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
+          import android.widget.*;
 
-          import java.io.InputStream;
-          import java.io.OutputStream;
+          import java.io.*;
           import java.nio.charset.StandardCharsets;
-          import java.util.Locale;
-          import java.util.Set;
-          import java.util.UUID;
+          import java.util.*;
 
           public class MainActivity extends Activity {
 
               private static final int BT_PERMISSION = 100;
 
               private static final UUID SPP_UUID =
-                  UUID.fromString(
-                      "00001101-0000-1000-8000-00805F9B34FB"
-                  );
+                  UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
-              private static final double MASS_KG = 1130.0;
-
-              private TextView statusText;
+              private TextView status;
               private TextView speedText;
               private TextView energyText;
-              private TextView rawText;
+              private TextView powerText;
+              private TextView accelText;
+              private TextView brakeText;
+
+              private EditText massInput;
+              private Button tripButton;
 
               private BluetoothSocket socket;
 
-              private volatile boolean connected = false;
+              private volatile boolean stopReader = false;
+              private volatile boolean tripActive = false;
+
+              private double energyAccel = 0;
+              private double energyBrake = 0;
+              private double previousEnergy = 0;
+
+              private long previousTime = 0;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
-
                   super.onCreate(savedInstanceState);
 
-                  LinearLayout root =
-                      new LinearLayout(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(24, 24, 24, 24);
+                  root.setBackgroundColor(Color.rgb(18, 18, 18));
 
-                  root.setOrientation(
-                      LinearLayout.VERTICAL
-                  );
-
-                  root.setPadding(
-                      20, 20, 20, 20
-                  );
-
-                  root.setGravity(Gravity.CENTER_HORIZONTAL);
-
-                  ScrollView scroll =
-                      new ScrollView(this);
-
+                  ScrollView scroll = new ScrollView(this);
                   scroll.addView(root);
 
-                  TextView title =
-                      makeText(
-                          "AutoEnergy v0.4",
-                          28
-                      );
-
+                  TextView title = makeText("AUTOENERGY v0.2", 26);
                   root.addView(title);
-                  TextView mass =
-                      makeText(
-                          "Маса автомобіля: 1130 кг",
-                          20
-                      );
 
-                  root.addView(mass);
+                  status = makeText("Bluetooth: не підключено", 18);
+                  status.setTextColor(Color.YELLOW);
+                  root.addView(status);
 
-                  statusText =
-                      makeText(
-                          "OBD2: не підключено",
-                          18
-                      );
-
-                  statusText.setTextColor(
-                      Color.YELLOW
-                  );
-
-                  root.addView(statusText);
-
-                  speedText =
-                      makeText(
-                          "Швидкість: -- км/год",
-                          30
-                      );
-
-                  root.addView(speedText);
-
-                  energyText =
-                      makeText(
-                          "Кінетична енергія: -- кВт·год",
-                          22
-                      );
-
-                  root.addView(energyText);
-
-                  rawText =
-                      makeText(
-                          "RAW: --",
-                          15
-                      );
-
-                  root.addView(rawText);
-
-                  Button connect =
-                      new Button(this);
-
-                  connect.setText(
-                      "Підключити ELM327"
-                  );
-
+                  Button connect = new Button(this);
+                  connect.setText("Підключити ELM327");
                   root.addView(connect);
 
-                  Button disconnect =
-                      new Button(this);
-
-                  disconnect.setText(
-                      "Відключити"
-                  );
-
+                  Button disconnect = new Button(this);
+                  disconnect.setText("Від'єднати ELM327");
                   root.addView(disconnect);
 
-                  connect.setOnClickListener(
-                      v -> checkBluetooth()
-                  );
+                  massInput = new EditText(this);
+                  massInput.setHint("Маса автомобіля, кг");
+                  massInput.setText("1500");
+                  massInput.setTextColor(Color.WHITE);
+                  massInput.setHintTextColor(Color.GRAY);
+                  massInput.setInputType(2);
+                  root.addView(massInput);
 
-                  disconnect.setOnClickListener(
-                      v -> disconnect()
-                  );
+                  speedText = makeText("Швидкість: 0 км/год", 28);
+
+                  energyText = makeText(
+                      "Кінетична енергія: 0,000 кВт·год", 18);
+
+                  powerText = makeText(
+                      "Потужність зміни енергії: 0,0 кВт", 20);
+
+                  accelText = makeText(
+                                "Енергія розгонів: 0,000 кВт·год", 18);
+
+                  brakeText = makeText(
+                      "Енергія уповільнень: 0,000 кВт·год", 18);
+
+                  root.addView(speedText);
+                  root.addView(energyText);
+                  root.addView(powerText);
+                  root.addView(accelText);
+                  root.addView(brakeText);
+
+                  tripButton = new Button(this);
+                  tripButton.setText("Почати поїздку");
+                  root.addView(tripButton);
+
+                  Button reset = new Button(this);
+                  reset.setText("Скинути статистику");
+                  root.addView(reset);
+
+                  connect.setOnClickListener(v ->
+                      checkBluetoothPermission());
+
+                  disconnect.setOnClickListener(v ->
+                      disconnectDevice());
+
+                  tripButton.setOnClickListener(v -> {
+
+                      tripActive = !tripActive;
+                      previousTime = 0;
+
+                      if (tripActive) {
+                          tripButton.setText("Завершити поїздку");
+                      } else {
+                          tripButton.setText("Почати поїздку");
+                      }
+                  });
+
+                  reset.setOnClickListener(v -> {
+
+                      energyAccel = 0;
+                      energyBrake = 0;
+                      previousTime = 0;
+
+                      powerText.setText(
+                          "Потужність зміни енергії: 0,0 кВт");
+
+                      updateStatistics();
+                  });
 
                   setContentView(scroll);
               }
 
-              private TextView makeText(
-                  String text,
-                  int size) {
+              private TextView makeText(String text, int size) {
 
-                  TextView t =
-                      new TextView(this);
+                  TextView t = new TextView(this);
 
                   t.setText(text);
                   t.setTextSize(size);
                   t.setTextColor(Color.WHITE);
                   t.setGravity(Gravity.CENTER);
-                  t.setPadding(
-                      5, 15, 5, 15
-                  );
+                  t.setPadding(5, 16, 5, 16);
 
                   return t;
               }
 
-              private void checkBluetooth() {
+              private void setStatus(String text, int color) {
 
-                  if (android.os.Build.VERSION.SDK_INT >= 31) {
-
-                      if (checkSelfPermission(
-                              Manifest.permission.BLUETOOTH_CONNECT)
-                              != PackageManager.PERMISSION_GRANTED) {
-
-                          requestPermissions(
-                              new String[]{
-                                  Manifest.permission.BLUETOOTH_CONNECT
-                              },
-                              BT_PERMISSION
-                          );
-
-                          return;
-                      }
-                  }
-
-                  showDevices();
+                  status.setText(text);
+                  status.setTextColor(color);
               }
 
-              private void showDevices() {
+              private void checkBluetoothPermission() {
 
-                  BluetoothAdapter adapter =
-                      BluetoothAdapter.getDefaultAdapter();
+                  if (Build.VERSION.SDK_INT >= 31 &&
+                      checkSelfPermission(
+                          Manifest.permission.BLUETOOTH_CONNECT)
+                          != PackageManager.PERMISSION_GRANTED) {
 
-                  if (adapter == null) {
-
-                      setStatus(
-                          "Bluetooth недоступний",
-                          Color.RED
+                      requestPermissions(
+                          new String[]{
+                              Manifest.permission.BLUETOOTH_CONNECT
+                          },
+                          BT_PERMISSION
                       );
 
                       return;
                   }
 
-                  if (!adapter.isEnabled()) {
+                  showPairedDevices();
+              }
 
-                      setStatus(
-                          "Увімкніть Bluetooth",
-                          Color.RED
-                      );
+              @Override
+              public void onRequestPermissionsResult(
+                  int requestCode,
+                  String[] permissions,
+                  int[] results) {
 
-                      return;
+                  super.onRequestPermissionsResult(
+                      requestCode, permissions, results);
+
+                  if (requestCode == BT_PERMISSION &&
+                      results.length > 0 &&
+                      results[0] == PackageManager.PERMISSION_GRANTED) {
+
+                      showPairedDevices();
+
+                  } else if (requestCode == BT_PERMISSION) {
+
+                      setStatus("Немає дозволу Bluetooth", Color.RED);
                   }
+              }
 
-                  Set<BluetoothDevice> devices =
-                      adapter.getBondedDevices();
+              private void showPairedDevices() {
 
-                  if (devices == null ||
-                      devices.isEmpty()) {
+                  try {
 
-                      setStatus(
-                          "Немає спарених Bluetooth-пристроїв",
-                          Color.RED
-                      );
+                      BluetoothAdapter adapter =
+                          BluetoothAdapter.getDefaultAdapter();
 
-                      return;
-                  }
-
-                  BluetoothDevice obd = null;
-
-                  for (BluetoothDevice device : devices) {
-
-                      String name = device.getName();
-
-                      if (name != null &&
-                          (
-                              name.toUpperCase(Locale.US)
-                                  .contains("ELM") ||
-                              name.toUpperCase(Locale.US)
-                                  .contains("OBD")
-                          )) {
-
-                          obd = device;
-                          break;
-                      }
-                  }
-
-                  if (obd == null) {
-
-                      final BluetoothDevice[] list =
-                          devices.toArray(
-                              new BluetoothDevice[0]
-                          );
-
-                      String[] names =
-                          new String[list.length];
-
-                      for (int i = 0;
-                           i < list.length;
-                           i++) {
-
-                          names[i] =
-                              list[i].getName();
+                      if (adapter == null) {
+                          setStatus("Bluetooth не підтримується",
+                              Color.RED);
+                          return;
                       }
 
-                      new android.app.AlertDialog.Builder(this)
-                          .setTitle(
-                              "Виберіть OBD2"
-                          )
+                      if (!adapter.isEnabled()) {
+                          setStatus("Увімкніть Bluetooth телефону",
+                              Color.YELLOW);
+                          return;
+                      }
+
+                      Set<BluetoothDevice> devices =
+                          adapter.getBondedDevices();
+
+                      if (devices.isEmpty()) {
+                          setStatus("Немає спарених пристроїв",
+                              Color.YELLOW);
+                          return;
+                      }
+
+                      ArrayList<BluetoothDevice> list =
+                          new ArrayList<>();
+
+                      ArrayList<String> names =
+                          new ArrayList<>();
+
+                      for (BluetoothDevice d : devices) {
+
+                          list.add(d);
+
+                          String name = d.getName();
+
+                          if (name == null) {
+                              name = "Bluetooth device";
+                          }
+
+                          names.add(name + "\n" + d.getAddress());
+                      }
+
+                      new AlertDialog.Builder(this)
+                          .setTitle("Виберіть ELM327")
                           .setItems(
-                              names,
+                              names.toArray(new String[0]),
                               (dialog, which) ->
-                                  connect(list[which])
+                                  connectDevice(list.get(which))
                           )
                           .show();
 
-                      return;
-                  }
+                  } catch (Exception e) {
 
-                  connect(obd);
+                      setStatus("Bluetooth: " + e.getMessage(),
+                          Color.RED);
+                  }
               }
 
-              private void connect(
-                  BluetoothDevice device) {
+              private void connectDevice(BluetoothDevice device) {
 
-                  disconnect();
+                  disconnectDevice();
+
+                  stopReader = false;
 
                   setStatus(
-                      "Підключення до " +
-                      device.getName(),
-                      Color.YELLOW
-                  );
+                      "Підключення до " + device.getName(),
+                      Color.YELLOW);
 
                   new Thread(() -> {
 
@@ -445,139 +395,42 @@ jobs:
 
                       try {
 
-                          s =
-                              device.createRfcommSocketToServiceRecord(
-                                  SPP_UUID
-                              );
+                          s = device.createRfcommSocketToServiceRecord(
+                              SPP_UUID);
 
                           socket = s;
 
                           s.connect();
 
-                          connected = true;
+                          InputStream input = s.getInputStream();
+                          OutputStream output = s.getOutputStream();
 
-                          InputStream input =
-                              s.getInputStream();
+                          sendCommand(input, output, "ATZ", 4500);
 
-                          OutputStream output =
-                              s.getOutputStream();
+                          Thread.sleep(1200);
 
-                          runOnUiThread(() ->
-                              setStatus(
-                                  "ELM327 підключено",
-                                  Color.GREEN
-                              )
-                          );
-
-                          /*
-                           * Скидання ELM327.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATZ",
-                              5000
-                          );
-
-                          Thread.sleep(1500);
-
-                          /*
-                           * Вимикаємо echo.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATE0",
-                              3000
-                          );
-
-                          /*
-                           * Без переносів рядків.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATL0",
-                              3000
-                          );
-
-                          /*
-                           * Без пробілів.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATS0",
-                              3000
-                          );
-
-                          /*
-                           * Без заголовків.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATH0",
-                              3000
-                          );
-
-                          /*
-                           * Автоматичний вибір OBD2
-                           * протоколу.
-                           */
-                          sendCommand(
-                              input,
-                              output,
-                              "ATSP0",
-                              15000
-                          );
+                          sendCommand(input, output, "ATE0", 2000);
+                          sendCommand(input, output, "ATL0", 2000);
+                          sendCommand(input, output, "ATS0", 2000);
+                          sendCommand(input, output, "ATH0", 2000);
+                          sendCommand(input, output, "ATSP0", 2000);
 
                           runOnUiThread(() ->
-                              setStatus(
-                                  "ELM327 готовий; очікування ECU",
-                                  Color.YELLOW
-                              )
-                          );
+                              setStatus("ELM327: ПІДКЛЮЧЕНО",
+                                  Color.GREEN));
+                          while (!stopReader) {
 
-                          /*
-                           * Основний цикл.
-                           */
-                          while (connected) {
+                              String response = sendCommand(
+                                  input, output, "010D", 2000);
 
-                              String response =
-                                  sendCommand(
-                                      input,
-                                      output,
-                                      "010D",
-                                      2500
-                                  );
-
-                              final String raw =
-                                  response;
-
-                              runOnUiThread(() ->
-                                  rawText.setText(
-                                      "RAW: " + raw
-                                  )
-                              );
-
-                              int speed =
-                                  parseSpeed(response);
+                              int speed = parseSpeed(response);
 
                               if (speed >= 0) {
 
-                                  final int value =
-                                      speed;
+                                  final int value = speed;
 
-                                  runOnUiThread(() -> {
-
-                                      updateSpeed(value);
-
-                                      setStatus(
-                                          "OBD2: ECU відповідає",
-                                          Color.GREEN
-                                      );
-                                  });
+                                  runOnUiThread(() ->
+                                      updateSpeed(value));
                               }
 
                               Thread.sleep(300);
@@ -585,24 +438,18 @@ jobs:
 
                       } catch (Exception e) {
 
-                          connected = false;
+                          if (!stopReader) {
 
-                          runOnUiThread(() ->
-                              setStatus(
-                                  "Помилка: " +
-                                  e.getMessage(),
-                                  Color.RED
-                              )
-                          );
+                              runOnUiThread(() ->
+                                  setStatus(
+                                      "Помилка: " + e.getMessage(),
+                                      Color.RED));
+                          }
 
                       } finally {
 
                           try {
-
-                              if (s != null) {
-                                  s.close();
-                              }
-
+                              if (s != null) s.close();
                           } catch (Exception ignored) {}
 
                           if (socket == s) {
@@ -613,59 +460,56 @@ jobs:
                   }).start();
               }
 
+              private void disconnectDevice() {
+
+                  stopReader = true;
+
+                  try {
+                      if (socket != null) {
+                          socket.close();
+                          socket = null;
+                      }
+                  } catch (Exception ignored) {}
+
+                  if (status != null) {
+                      setStatus("Bluetooth: не підключено",
+                          Color.YELLOW);
+                  }
+              }
+
               private String sendCommand(
                   InputStream input,
                   OutputStream output,
                   String command,
-                  long timeout)
-                  throws Exception {
+                  long timeout) throws Exception {
 
                   output.write(
-                      (
-                          command + "\r"
-                      ).getBytes(
-                          StandardCharsets.US_ASCII
-                      )
-                  );
+                      (command + "\r").getBytes(
+                          StandardCharsets.US_ASCII));
 
                   output.flush();
 
-                  StringBuilder response =
-                      new StringBuilder();
+                  StringBuilder response = new StringBuilder();
 
                   long deadline =
-                      System.currentTimeMillis()
-                      + timeout;
+                      System.currentTimeMillis() + timeout;
 
-                  while (
-                      System.currentTimeMillis()
-                          < deadline
-                  ) {
+                  while (System.currentTimeMillis() < deadline &&
+                         !stopReader) {
 
-                      while (
-                          input.available() > 0
-                      ) {
+                      while (input.available() > 0) {
 
-                          int value =
-                              input.read();
+                          int value = input.read();
 
-                          if (value < 0) {
-                              break;
-                          }
+                          if (value < 0) break;
 
-                          char c =
-                              (char)value;
+                          char c = (char) value;
 
                           if (c == '>') {
-
                               return response.toString();
                           }
 
-                          if (
-                              c != '\r' &&
-                              c != '\n'
-                          ) {
-
+                          if (c != '\r' && c != '\n') {
                               response.append(c);
                           }
                       }
@@ -676,27 +520,16 @@ jobs:
                   return response.toString();
               }
 
-              private int parseSpeed(
-                  String response) {
+              private int parseSpeed(String response) {
 
-                  String clean =
-                      response
-                          .replaceAll(
-                              "\\s",
-                              ""
-                          )
-                          .toUpperCase(
-                              Locale.US
-                          );
+                  String clean = response
+                      .replaceAll("\\s", "")
+                      .toUpperCase(Locale.US);
 
-                  int index =
-                      clean.indexOf("410D");
+                  int index = clean.indexOf("410D");
 
-                  if (
-                      index < 0 ||
-                      clean.length()
-                          < index + 6
-                  ) {
+                  if (index < 0 ||
+                      clean.length() < index + 6) {
 
                       return -1;
                   }
@@ -704,12 +537,8 @@ jobs:
                   try {
 
                       return Integer.parseInt(
-                          clean.substring(
-                              index + 4,
-                              index + 6
-                          ),
-                          16
-                      );
+                          clean.substring(index + 4, index + 6),
+                          16);
 
                   } catch (Exception e) {
 
@@ -717,152 +546,101 @@ jobs:
                   }
               }
 
-              private void updateSpeed(
-                  int speed) {
-
-                  double velocity =
-                      speed / 3.6;
-
-                  double kinetic =
-                      0.5 *
-                      MASS_KG *
-                      velocity *
-                      velocity;
-
-                  double kWh =
-                      kinetic / 3600000.0;
-
-                  speedText.setText(
-                      "Швидкість: " +
-                      speed +
-                      " км/год"
-                  );
-
-                  energyText.setText(
-                      String.format(
-                          Locale.US,
-                          "Кінетична енергія: %.4f кВт·год",
-                          kWh
-                      )
-                  );
-              }
-
-              private void setStatus(
-                  String text,
-                  int color) {
-
-                  statusText.setText(text);
-                  statusText.setTextColor(color);
-              }
-
-              private void disconnect() {
-
-                  connected = false;
-
-                  BluetoothSocket old =
-                      socket;
-
-                  socket = null;
+              private double getMass() {
 
                   try {
 
-                      if (old != null) {
-                          old.close();
-                      }
+                      double m = Double.parseDouble(
+                          massInput.getText()
+                              .toString()
+                              .replace(",", "."));
 
-                  } catch (Exception ignored) {}
+                      return m > 0 ? m : 1500;
 
-                  if (statusText != null) {
+                  } catch (Exception e) {
 
-                      setStatus(
-                          "OBD2: не підключено",
-                          Color.YELLOW
-                      );
+                      return 1500;
                   }
+              }
+
+              private void updateSpeed(int speed) {
+
+                  double mass = getMass();
+
+                  double velocity = speed / 3.6;
+
+                  double energy =
+                      0.5 * mass * velocity * velocity;
+
+                  speedText.setText(
+                      "Швидкість: " + speed + " км/год");
+
+                  energyText.setText(String.format(
+                      Locale.getDefault(),
+                      "Кінетична енергія: %.4f кВт·год",
+                      energy / 3600000.0));
+
+                  long now = System.currentTimeMillis();
+
+                  if (tripActive && previousTime > 0) {
+
+                      double dt =
+                          (now - previousTime) / 1000.0;
+
+                      if (dt > 0 && dt < 10) {
+
+                          double delta = energy - previousEnergy;
+
+                          double power = delta / dt / 1000.0;
+
+                          powerText.setText(String.format(
+                              Locale.getDefault(),
+                              "Потужність зміни енергії: %+.2f кВт",
+                              power));
+
+                          if (delta > 0) {
+                              energyAccel += delta;
+                          } else {
+                              energyBrake += -delta;
+                          }
+                      }
+                  }
+
+                  previousEnergy = energy;
+                  previousTime = now;
+
+                  updateStatistics();
+              }
+
+              private void updateStatistics() {
+
+                  accelText.setText(String.format(
+                      Locale.getDefault(),
+                      "Енергія розгонів: %.4f кВт·год",
+                      energyAccel / 3600000.0));
+
+                  brakeText.setText(String.format(
+                      Locale.getDefault(),
+                      "Енергія уповільнень: %.4f кВт·год",
+                      energyBrake / 3600000.0));
               }
 
               @Override
               protected void onDestroy() {
 
-                  disconnect();
+                  disconnectDevice();
 
                   super.onDestroy();
-              }
-
-              @Override
-              public void onRequestPermissionsResult(
-                  int requestCode,
-                  String[] permissions,
-                  int[] grantResults) {
-
-                  super.onRequestPermissionsResult(
-                      requestCode,
-                      permissions,
-                      grantResults
-                  );
-
-                  if (
-                      requestCode == BT_PERMISSION
-                  ) {
-
-                      if (
-                          grantResults.length > 0 &&
-                          grantResults[0] ==
-                          PackageManager.PERMISSION_GRANTED
-                      ) {
-
-                          showDevices();
-
-                      } else {
-
-                          setStatus(
-                              "Немає дозволу Bluetooth",
-                              Color.RED
-                          );
-                      }
-                  }
               }
           }
           EOF
 
-      - name: Prepare signing key
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.AUTOENERGY_KEYSTORE }}
-        run: |
-
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ERROR: AUTOENERGY_KEYSTORE secret is not configured"
-            exit 1
-          fi
-
-          echo "$KEYSTORE_BASE64" | base64 --decode \
-            > AutoEnergy/autoenergy.keystore
-
-          echo "Signing key restored successfully."
-
       - name: Build APK
         working-directory: AutoEnergy
-        run: |
-
-          gradle assembleRelease \
-            -PKEYSTORE_FILE=../autoenergy.keystore \
-            -PKEYSTORE_PASSWORD=AutoEnergyStore123 \
-            -PKEY_ALIAS=autoenergy \
-            -PKEY_PASSWORD=AutoEnergyKey123
-
-      - name: Prepare APK
-        shell: bash
-        run: |
-
-          mkdir -p output
-
-          cp \
-            AutoEnergy/app/build/outputs/apk/release/app-release.apk \
-            output/AutoEnergy-v0.4.apk
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AutoEnergy-v0.4
-          path: output/AutoEnergy-v0.4.apk
+          name: AutoEnergy-v0.2
+          path: AutoEnergy/app/build/outputs/apk/debug/app-debug.apk
